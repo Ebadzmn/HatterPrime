@@ -7,6 +7,7 @@ import 'package:hatters_prime/constants.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:in_app_purchase/in_app_purchase.dart';
+import 'package:hatters_prime/screens/home_screen.dart';
 
 class MembershipController extends GetxController {
   // 1 for basic (monthly), 2 for premium (yearly)
@@ -225,6 +226,46 @@ class MembershipController extends GetxController {
       return;
     }
 
+    // 1. Guard: Check if user is logged in before allowing In-App Purchase
+    final prefs = await SharedPreferences.getInstance();
+    final token = prefs.getString('wordpressAuthToken') ?? '';
+
+    if (token.isEmpty) {
+      Get.dialog(
+        AlertDialog(
+          title: const Row(
+            children: [
+              Icon(Icons.lock_outline, color: Color(0xFF005E41)),
+              SizedBox(width: 8),
+              Text('Account Required'),
+            ],
+          ),
+          content: const Text(
+            'Please log in or create an account first so we can link your subscription to your account.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Get.back(),
+              child: const Text('Cancel', style: TextStyle(color: Colors.grey)),
+            ),
+            ElevatedButton(
+              onPressed: () {
+                Get.back();
+                // Navigate back to HomeScreen and load login
+                Get.offAll(() => const HomeScreen());
+              },
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF005E41),
+                foregroundColor: Colors.white,
+              ),
+              child: const Text('Log In / Register'),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
+
     isPurchasing.value = true;
     String targetId = selectedPlan.value == 1 ? monthlyId : yearlyId;
 
@@ -398,8 +439,10 @@ class MembershipController extends GetxController {
         Get.snackbar(
           'Success',
           'Subscription updated successfully!',
-          backgroundColor: Colors.green,
+          backgroundColor: const Color(0xFF005E41),
           colorText: Colors.white,
+          snackPosition: SnackPosition.BOTTOM,
+          duration: const Duration(seconds: 4),
         );
       } else {
         debugPrint('❌ Backend verification failed: ${response.body}');
@@ -408,6 +451,7 @@ class MembershipController extends GetxController {
           'Could not sync subscription with server. Please try again.',
           backgroundColor: Colors.redAccent,
           colorText: Colors.white,
+          snackPosition: SnackPosition.BOTTOM,
         );
       }
     } catch (e) {
@@ -415,9 +459,48 @@ class MembershipController extends GetxController {
       Get.snackbar(
         'Error',
         'An unexpected error occurred during verification.',
+        snackPosition: SnackPosition.BOTTOM,
       );
     } finally {
       isPurchasing.value = false;
+    }
+  }
+
+  /// Sync any pending purchases that might have occurred when token was temporarily unavailable
+  Future<void> syncPendingPurchases() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final token = prefs.getString('wordpressAuthToken') ?? '';
+      if (token.isEmpty) return;
+
+      final pendingProductId = prefs.getString('pending_purchase_product_id');
+      final pendingTxId = prefs.getString('pending_purchase_tx_id');
+
+      if (pendingProductId != null && pendingTxId != null) {
+        debugPrint('🔄 Found pending offline/delayed purchase to sync: $pendingTxId');
+        final url = Uri.parse('${AppConstants.webUrl}wp-json/imc/v1/subscription/update');
+        final response = await http.post(
+          url,
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer $token',
+          },
+          body: jsonEncode({
+            'product_id': pendingProductId,
+            'transaction_id': pendingTxId,
+            'source': 'app',
+            'platform': Platform.isIOS ? 'ios' : 'android',
+          }),
+        );
+        if (response.statusCode == 200 || response.statusCode == 201) {
+          debugPrint('✅ Pending purchase synced successfully!');
+          await prefs.remove('pending_purchase_product_id');
+          await prefs.remove('pending_purchase_tx_id');
+          await fetchSubscriptionStatus();
+        }
+      }
+    } catch (e) {
+      debugPrint('Error syncing pending purchases: $e');
     }
   }
 }

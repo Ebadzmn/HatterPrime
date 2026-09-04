@@ -31,41 +31,37 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _hasVisitedSignup = false;
 
   final InAppWebViewSettings _settings = InAppWebViewSettings(
-    // Update 1
     // Enable JavaScript
     javaScriptEnabled: true,
-    // Enable DOM storage & Database (Important for auth tokens)
+    // Enable DOM storage & Database (Important for auth tokens & local storage)
     domStorageEnabled: true,
     databaseEnabled: true,
     // Enable cache
     cacheEnabled: true,
-    // Allow mixed content (http in https)
-    // mixedContentMode: MixedContentMode.MIXED_CONTENT_ALWAYS_ALLOW,
+    cacheMode: CacheMode.LOAD_DEFAULT,
+    incognito: false,
     // Handle new windows / tabs inside the app
     supportMultipleWindows: false,
     javaScriptCanOpenWindowsAutomatically: true,
-    // Disable zoom for cleaner look (optional)
+    // Support zoom
     supportZoom: true,
-    // User agent: Mimic a real mobile browser to prevent bot detection
+    // User agent: Mimic a real mobile browser
     userAgent:
         "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Mobile Safari/537.36",
-    // Allow file access
+    // Allow file and content access
     allowFileAccess: true,
     allowContentAccess: true,
-    // Cookie Config (CRITICAL FOR LOGIN)
+    // Cookie Config (CRITICAL FOR PERSISTENT LOGIN & REMEMBER ME)
     thirdPartyCookiesEnabled: true,
     sharedCookiesEnabled: true,
-    // Clear cache on start? (optional)
+    // Keep cache and storage intact
     clearCache: false,
-    // Use wide viewport
+    clearSessionCache: false,
+    // Viewport settings
     useWideViewPort: true,
-    // Load with overview mode
     loadWithOverviewMode: true,
-    // Allow universal access from file URLs
     allowUniversalAccessFromFileURLs: true,
-    // Transparent background
     transparentBackground: true,
-    // CRITICAL: Ensure tablets (especially iPads) render in mobile mode so touch events register properly
     preferredContentMode: UserPreferredContentMode.MOBILE,
   );
 
@@ -162,6 +158,7 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
     try {
+      // Check for explicit WordPress auth token if available via JavaScript injection
       final result = await _webViewController!.evaluateJavascript(
         source: 'window.APP_AUTH && window.APP_AUTH.token',
       );
@@ -171,17 +168,8 @@ class _HomeScreenState extends State<HomeScreen> {
       final existingToken = prefs.getString('wordpressAuthToken');
 
       if (token == null || token.isEmpty) {
-        // Logout case: If we had a token but now it's gone from webview
-        if (existingToken != null && existingToken.isNotEmpty) {
-          debugPrint('🚪 Logout detected in WebView. Clearing local token.');
-          await prefs.remove('wordpressAuthToken');
-          _hasVisitedSignup = false;
-          
-          final membershipController = Get.find<MembershipController>();
-          membershipController.isSubscribed.value = false;
-          membershipController.subscriptionPlan.value = '';
-          membershipController.subscriptionExpiry.value = null;
-        }
+        // Do NOT clear token here. Browsing pages without window.APP_AUTH is normal.
+        // We only clear token on explicit logout URLs or actions.
         return;
       }
 
@@ -194,6 +182,7 @@ class _HomeScreenState extends State<HomeScreen> {
         final membershipController = Get.find<MembershipController>();
         await membershipController.fetchSubscriptionStatus();
         await membershipController.fetchUserProfile();
+        await membershipController.syncPendingPurchases();
 
         if (_hasVisitedSignup && !membershipController.isSubscribed.value) {
           debugPrint('🎉 Signup success! Redirecting to subscription page...');
@@ -344,7 +333,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     _isLoading = false;
                   });
                   _checkCanGoBack();
-                  
+
                   // Always check auth state on page load stop to ensure sync
                   _shouldCheckAuthToken = true;
                   _startTokenCheckTimer();
@@ -406,6 +395,20 @@ class _HomeScreenState extends State<HomeScreen> {
                   if (uri != null) {
                     final urlString = uri.toString();
                     
+                    // Handle Explicit WordPress Logout URL
+                    if (urlString.contains('action=logout') || urlString.contains('wp-login.php?loggedout=true')) {
+                      debugPrint('🚪 User logged out explicitly via URL: $urlString');
+                      final prefs = await SharedPreferences.getInstance();
+                      await prefs.remove('wordpressAuthToken');
+                      await prefs.remove('wordpressUserName');
+                      final membershipController = Get.find<MembershipController>();
+                      membershipController.isSubscribed.value = false;
+                      membershipController.subscriptionPlan.value = '';
+                      membershipController.subscriptionExpiry.value = null;
+                      membershipController.userName.value = '';
+                      return NavigationActionPolicy.ALLOW;
+                    }
+
                     // Intercept donation link and open in external browser
                     if (urlString.contains('buy.stripe.com')) {
                       _openExternalUrl(urlString);
